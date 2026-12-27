@@ -111,20 +111,22 @@ def register() -> dict:
 
 def manage(argv: list[str]) -> int:
     if not argv or argv[0] in ("--help", "-h"):
-        print("python scripts/manage.py install | setup | configure | doctor | logout | uninstall")
+        print(
+            "python scripts/manage.py install | setup | configure | permissions | doctor | logout | uninstall"
+        )
         return 0
     action = argv[0]
     if action == "uninstall":
         codex("plugin", "remove", PLUGIN)
         codex("plugin", "marketplace", "remove", MARKETPLACE)
-        print("插件已移除。卸载不会删除系统凭据；如有需要请提前执行 logout。")
+        print("插件已移除。卸载会保留系统凭据和本机授权，如有需要请提前执行 logout。")
         return 0
     uv = command("uv")
     if action == "install":
         cfg = register()
         print("QQ Mail 已注册，正在准备锁定版本的 Python 环境。", flush=True)
         argv = ["doctor"]
-    elif action in {"setup", "configure", "doctor", "logout"}:
+    elif action in {"setup", "configure", "permissions", "doctor", "logout"}:
         cfg = codex("mcp", "get", "qq-mail")
     else:
         raise RuntimeError("不支持的管理操作。请查看 --help。")
@@ -156,7 +158,7 @@ def manage(argv: list[str]) -> int:
     )
     if action == "install" and result.returncode == 0:
         print(
-            "已就绪。请在本人终端运行 python scripts/manage.py setup --guide，然后在 Codex 新会话使用 QQ Mail。"
+            "已就绪。已绑定邮箱可直接新开 Codex 会话。首次绑定请运行 python scripts/manage.py setup --guide。"
         )
     return result.returncode
 

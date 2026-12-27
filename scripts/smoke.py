@@ -35,6 +35,8 @@ async def check(cfg):
             assert all(t.inputSchema and t.outputSchema and t.annotations for t in tools)
             schemas = {tool.name: tool.inputSchema["properties"] for tool in tools}
             assert all("offset" in schemas[name] for name in ("read_email", "read_draft"))
+            assert "require_confirmation" in schemas["trash_emails"]
+            assert not any("remember_days" in schema for schema in schemas.values())
             invalid = await session.call_tool("read_email", {})
             assert invalid.isError and invalid.structuredContent["error"]["code"] == "invalid_input"
             print(

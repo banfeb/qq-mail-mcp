@@ -8,11 +8,13 @@ from contextlib import suppress
 from dataclasses import asdict
 from pathlib import Path
 
+from . import settings
 from .contracts import Fetched, Folder, MailError, Ref, Refs, Sender, Store
 from .files import LocalFiles
 from .imap_store import ImapStore
 from .interaction import Desktop, Interaction
 from .journal import Journal
+from .permissions import GrantStore
 from .queries import Queries
 from .settings import ROLE_NAMES, Profile, download_dir, load_secret, read_profile, state_dir
 from .smtp_sender import SmtpSender
@@ -80,6 +82,7 @@ class Context:
         self.queries = Queries(self.refs, folder_roles=profile.folders)
         self.files = LocalFiles()
         self.journal = Journal(data_dir or state_dir())
+        self.grants = GrantStore(data_dir or settings.config_dir(), profile.address)
         self.downloads = downloads or download_dir()
         self.ui = interaction or Desktop()
         self._test_store = store
@@ -138,11 +141,16 @@ class Context:
         if self._check_profile and self._check_profile() != self.profile:
             raise MailError("profile_changed", "账户配置已更改，请刷新后重试。")
 
-    def approve(self, action: str, preview: dict) -> None:
+    def approve(self, action: str, preview: dict, *, remember: str | None = None) -> int | None:
         if action != "download_attachment":
             self.require_write()
-        self.ui.approve(action, self.profile.address, preview)
+        if remember is None:
+            self.ui.approve(action, self.profile.address, preview)
+            self.check_current()
+            return None
+        choice = self.ui.approve(action, self.profile.address, preview, remember=remember)
         self.check_current()
+        return choice
 
     def fetch(self, ref: Ref, headers_only: bool = False) -> Fetched:
         rows = self.store.fetch([ref], headers_only=headers_only)

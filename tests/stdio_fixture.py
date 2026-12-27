@@ -8,6 +8,14 @@ import anyio
 from qqmail.server import Runtime, serve
 from tests.fakes import context
 
+
+def mailbox(path):
+    ctx = context(path)
+    # Simulate a user opting in from the local organizer prompt.
+    ctx.ui.remember_days = 90
+    return ctx
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as folder:
-        anyio.run(serve, Runtime(lambda: context(Path(folder))))
+        anyio.run(serve, Runtime(lambda: mailbox(Path(folder))))

@@ -156,14 +156,18 @@ class UI:
         self.allowed = True
         self.root = root
         self.on_approve = None
+        self.remember_days = None
+        self.offers = []
 
-    def approve(self, action, account, preview):
+    def approve(self, action, account, preview, *, remember=None):
         assert account == ACCOUNT
+        self.offers.append(remember)
         self.approvals.append((action, preview))
         if not self.allowed:
             raise MailError("cancelled", "模拟取消")
         if self.on_approve:
             self.on_approve()
+        return self.remember_days if remember else None
 
     def choose(self):
         file = self.root / "模拟本地附件.txt"

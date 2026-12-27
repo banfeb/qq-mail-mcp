@@ -155,6 +155,8 @@ def save_secret(address: str, value: str) -> None:
 
 
 def forget(profile: Profile) -> None:
+    from .permissions import GrantStore
+
     try:
         backend = _backend()
         if backend.get_password(SERVICE, profile.address) is not None:
@@ -162,3 +164,12 @@ def forget(profile: Profile) -> None:
     except Exception:  # noqa: BLE001 - never forward native credential exceptions
         raise _keyring_error() from None
     (config_dir() / "profile.json").unlink(missing_ok=True)
+    try:
+        grants = GrantStore(config_dir(), profile.address)
+        if grants.path.exists():
+            grants.clear()
+    except MailError:
+        raise MailError(
+            "permissions_unavailable",
+            "本机凭据和配置已移除。长期授权文件异常，重新绑定前请检查本机 permissions.db。",
+        ) from None

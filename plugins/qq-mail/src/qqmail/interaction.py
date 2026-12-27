@@ -13,7 +13,9 @@ from .contracts import MailError
 
 
 class Interaction(Protocol):
-    def approve(self, action: str, account: str, preview: dict) -> None: ...
+    def approve(
+        self, action: str, account: str, preview: dict, *, remember: str | None = None
+    ) -> int | None: ...
     def choose(self) -> list[Path]: ...
 
 
@@ -40,10 +42,21 @@ class Desktop:
                 "无法打开本机确认窗口，未执行。请检查桌面会话、Python Tk 界面和弹窗权限。",
             ) from None
 
-    def approve(self, action: str, account: str, preview: dict) -> None:
-        result = self._request({"action": action, "account": account, "preview": preview})
-        if result.get("decision") != "approve":
+    def approve(
+        self, action: str, account: str, preview: dict, *, remember: str | None = None
+    ) -> int | None:
+        request = {"action": action, "account": account, "preview": preview}
+        if remember:
+            request["remember"] = {"label": remember}
+        result = self._request(request)
+        if not isinstance(result, dict) or result.get("decision") != "approve":
             raise MailError("cancelled", "用户取消操作，未执行。")
+        if "remember_days" not in result:
+            return None
+        days = result["remember_days"]
+        if not remember or type(days) is not int or days not in (0, 30, 90, 365):
+            raise MailError("invalid_confirmation", "本机授权选项无效，未执行。")
+        return days
 
     def choose(self) -> list[Path]:
         result = self._request({"action": "choose_files"})

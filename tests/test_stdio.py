@@ -53,7 +53,9 @@ async def _roundtrip():
             jsonschema.validate(data, tools[name].outputSchema)
             return data["data"]
 
-        assert (await call("get_profile"))["address"].endswith("@qq.com")
+        profile = await call("get_profile")
+        assert profile["address"].endswith("@qq.com")
+        assert profile["standing_permissions"]["status"] == "off"
         assert (await call("list_sending_addresses"))["identities"][0]["primary"] is True
         assert (await call("get_capabilities"))["imap"]["move"] is True
         counts = (await call("list_folders"))["folders"]
@@ -116,8 +118,17 @@ async def _roundtrip():
         await call("set_read_state", message_ids=ids, read=True)
         starred = await call("set_starred", filters={"subject": "测试账单"}, starred=True)
         assert starred["changed"] == 3
+        assert starred["authorization"] == "remembered"
+        assert (await call("get_profile"))["standing_permissions"]["count"] == 2
+        unstar = await call("set_starred", message_ids=ids, starred=False)
+        assert unstar["changed"] == 1 and unstar["authorization"] == "standing"
+        forced = await call("set_starred", message_ids=ids, starred=True, require_confirmation=True)
+        assert forced["authorization"] == "one_time"
         preview = await call("archive_emails", message_ids=ids, preview_only=True)
         assert preview["count"] == 1 and preview["status"] == "preview"
+        assert preview["authorization"] == "required"
+        spoof = await client.call_tool("archive_emails", {"message_ids": ids, "remember_days": 0})
+        assert spoof.isError and spoof.structuredContent["error"]["code"] == "invalid_input"
         for name, extra in [
             ("move_emails", {"destination": "测试邮件夹"}),
             ("archive_emails", {}),

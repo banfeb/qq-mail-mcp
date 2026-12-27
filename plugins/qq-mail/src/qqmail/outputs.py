@@ -124,7 +124,11 @@ _FIELDS = {
     "destination": _MAYBE_STRING,
 }
 _EXTRAS = {
-    "get_profile": {"source": _STRING, "sent_copy": _STRING},
+    "get_profile": {
+        "source": _STRING,
+        "sent_copy": _STRING,
+        "standing_permissions": _object(status=_STRING, count=_INTEGER, actions=_STRINGS),
+    },
     "get_capabilities": {
         "read_only": _BOOLEAN,
         "thread_mode": _STRING,
@@ -175,6 +179,11 @@ def result_schema(spec: Spec) -> dict:
     fields.update(_EXTRAS.get(spec.name, {}))
     if "matched" in fields:
         fields.update(
+            authorization={
+                "type": "string",
+                "enum": ["blocked", "required", "one_time", "remembered", "standing"],
+                "description": "依次为只读禁用、需要确认、单次确认、新增长期授权、使用已有授权。",
+            },
             count=_INTEGER,
             flags={"type": "object", "additionalProperties": _BOOLEAN},
             messages=_array(_object(**_SUMMARY)),

@@ -37,6 +37,7 @@ def project_files() -> list[Path]:
         ROOT / "docs" / "feasibility.md",
         ROOT / "docs" / "testing.md",
         ROOT / "setup.cmd",
+        ROOT / "permissions.cmd",
         ROOT / "scripts" / "manage.py",
         ROOT / "scripts" / "package.py",
         ROOT / "scripts" / "smoke.py",

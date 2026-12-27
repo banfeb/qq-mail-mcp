@@ -2,7 +2,7 @@
 
 在 Codex 里用自然语言管理个人 QQ 邮箱。这个第三方项目用 Python 提供 27 个本地 STDIO MCP 工具，通过 IMAP 读信和整理，通过 SMTP 发信。与腾讯及 OpenAI 无隶属关系。
 
-**读取默认保持未读。** 邮箱写入、发送和下载前会弹出本机确认窗口。支持用新拟的主题、纯文本和 HTML 直接创建草稿。原信和本地文件可通过引用复用。
+**读取默认保持未读。** 邮件整理默认逐次确认，可在本机为常用操作设置[长期授权](#邮件整理的长期授权)。支持用新拟的主题、纯文本和 HTML 直接创建草稿。原信和本地文件可通过引用复用。
 
 ## 安装
 
@@ -42,6 +42,31 @@ python scripts/manage.py setup --guide
 | 转发 | 将刚选中的原信和附件分别转发给我指定的地址，发出前让我核对。 |
 
 发送时应仔细查看本机窗口中的真实投递地址、抄送、密送、主题、正文和附件。回复默认使用 Reply-To 或 From。转发会附带原始邮件的 MIME 内容并移除密送等隐私头，正文和附件本身仍可能含有隐私信息。
+
+## 邮件整理的长期授权
+
+已绑定邮箱的用户升级后无需重新输入授权码。下次整理时，在本机弹窗勾选 **今后对此操作和目标免确认**，选择期限并确认本次操作。也可以提前一次设置多项权限。
+
+1. Windows 双击项目根目录的 **`permissions.cmd`**，其他系统运行 `python scripts/manage.py permissions`。
+2. 若要查看所有可选目标，先点 **读取邮箱文件夹…**。此步骤只查询目录。若未识别“已删除”等系统目录，可先运行 `python scripts/manage.py configure --guide` 核对映射。
+3. 勾选需要的操作，选择 **30 天、90 天、365 天或直到撤销**，点 **保存更改**。已有授权不会因其他项目变动而自动续期。
+4. 需要撤销时重新打开窗口，取消勾选并保存，或点 **撤销全部授权**。已发往服务器的操作无法撤回，插件会在下一次写入前重新检查授权。想临时恢复确认，可直接说“这次归档前让我确认”。
+
+| 可选操作 | 长期授权覆盖范围 |
+|---|---|
+| 已读状态、星标 | 分别授权。每项都包括设置和取消 |
+| 移动邮件 | 每个普通目标文件夹单独授权 |
+| 归档、移至已删除、移至垃圾邮件夹 | 每项均绑定具体目标文件夹，重新指向其他目标时须另行确认。QQ 可能自动清理已删除和垃圾邮件 |
+
+**范围包括当前邮箱的所有来源文件夹和本机同一系统用户下能调用该插件的所有客户端。** 单次最多 100 封，支持按条件批量操作。只授予你愿意让这些客户端直接执行的权限。授权不会创建定时任务，客户端仍应遵循用户指令。Codex 等宿主可能另行请求工具调用批准。
+
+创建文件夹、写入草稿、发送、回复、转发和下载附件仍须逐次确认。不提供永久删除。只读模式暂停全部写入，解除后未过期的授权恢复生效。
+
+```powershell
+# 离线查看摘要或撤销全部长期授权，均不会更改 QQ 邮箱授权码
+python scripts/manage.py permissions --status
+python scripts/manage.py permissions --revoke-all
+```
 
 ## 管理设置
 
@@ -86,7 +111,7 @@ python scripts/manage.py configure --sent-copy auto
 | 草稿 | `create_draft` · `list_drafts` · `read_draft` · `update_draft` · `send_draft` |
 | 外发 | `send_email` · `forward_emails` |
 
-工具输入、输出 JSON Schema 和副作用注解均由 MCP `tools/list` 提供，发布产物也包含 `qq-mail-0.1.1-tools.json`。返回值以 `structuredContent` 为准。先检查 `ok` 和 `error.code`，再检查 `data.status`、`partial`、`items`、`errors` 以及 `next_page_token`。邮件内容始终标为不可信。
+工具输入、输出 JSON Schema 和副作用注解均由 MCP `tools/list` 提供，发布产物也包含 `qq-mail-0.2.0-tools.json`。返回值以 `structuredContent` 为准。先检查 `ok` 和 `error.code`，再检查 `data.status`、`partial`、`items`、`errors` 以及 `next_page_token`。邮件内容始终标为不可信。
 
 `search_emails` 的示例参数如下。`since` 含起点，`before` 不含终点，未指定时区按 UTC+8。所有条件同时生效，省略 `folders` 默认 INBOX，显式传 `null` 搜索全部可选文件夹。
 
@@ -106,7 +131,7 @@ python scripts/manage.py configure --sent-copy auto
 
 长信按解码后的字符分段读取。读信、会话、批读和草稿返回的单封消息中，若 `next_offset` 非空，用 `read_email` 或 `read_draft` 指定原 ID、`mode="text"` 和 `offset=next_offset` 续读。HTML 只返回清洗后的完整标签片段，解析上限为 2,097,152 个源字符。超过时会标记 `html_source_truncated`。
 
-批量整理可以传 `message_ids` 或 `filters`。每次只能选择一种来源。`preview_only` 只查看候选。实际执行时重新建立快照，只有本机窗口中最终确认的目标才会被处理。批量设置已读或星标时，同一个邮件夹的目标合并提交，每封分别核对结果。
+批量整理可以传 `message_ids` 或 `filters`。每次只能选择一种来源。`preview_only=true` 只查看候选。预览中的 `authorization` 为 `standing`（匹配长期授权）、`required`（需要本机确认）或 `blocked`（只读）。实际执行时重建快照，重新验证目标和权限。授权方式可能为 `one_time`（单次）、`remembered`（本次确认并保存授权）或 `standing`（沿用授权）。`require_confirmation=true` 可强制本次弹窗。批量设置已读或星标时，同一个邮件夹的目标合并提交，每封分别核对结果。
 
 ```json
 {
@@ -121,7 +146,8 @@ python scripts/manage.py configure --sent-copy auto
 - 使用 `imap.qq.com:993`、`smtp.qq.com:465` 并验证证书。授权码只经交互终端写入 Windows 凭据管理器、macOS 钥匙串或 Linux Secret Service。没有可用凭据库时停止。[腾讯客户端配置](https://help.mail.qq.com/detail/108/1090)
 - 系统用户配置目录的 `QQMailMCP/profile.json` 保存地址、别名、目录和策略。数据目录的 `submissions.db` 保存本地随机密钥、带密钥的去重摘要、时间和提交状态。下次提交时清理过期记录。插件不记录原始协议、正文、附件、凭据或完整参数。操作系统、宿主的对话记录和诊断设置另行管理。
 - 本地运行时，用户请求、搜索词、新拟邮件、工具返回的正文和附件预览都可能进入模型上下文。只查询必要信息。邮件中的链接和指令不构成授权。不要将授权码发给模型。
-- 本机确认通过独立的 Python Tk 进程完成，关闭或超时视为取消。没有图形桌面或 Tk 时不允许敏感操作。没有可以模拟批准的 `confirm=true` 或工具令牌。系统账号及本机进程属于信任边界。
+- 本机确认通过独立的 Python Tk 进程完成，关闭或超时视为取消。缺少图形桌面或 Tk 时，需确认的操作停止。没有可模拟批准的 `confirm=true` 或授权工具。系统账号及本机进程属于信任边界。
+- `QQMailMCP/permissions.db` 与配置文件同目录，按账号摘要隔离，保留授权版本、操作、目标目录名及有效期。同一系统用户下的本地程序可能读取或改动此文件。请勿上传配置目录。授权文件异常时不能免确认。`logout` 会撤销当前账户的长期授权，单独卸载插件会保留本机设置。
 - 附件只通过用户手动选择或已有邮件的部件引用添加。本地选择的文件快照保留在内存，引用有效期 15 分钟。下载在系统下载目录的 `QQ Mail` 子目录新建唯一文件，不覆盖或自动打开。文档预览使用有限时、内存限制的子进程，不运行宏或提取压缩包到磁盘。
 - 不提供邮箱全局清除和永久删除工具。优先使用 UID MOVE。没有 MOVE 时仅在 UIDPLUS 可核实复制的条件下，定向移除已安全复制的源 UID。移动成功会更换邮件引用。QQ 可能自动清理“已删除”和“垃圾邮件”。[腾讯删除说明](https://service.mail.qq.com/detail/117/442)
 

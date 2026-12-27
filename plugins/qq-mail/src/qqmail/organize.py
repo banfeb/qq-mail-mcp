@@ -1,13 +1,14 @@
-"""Plan exact operations, have a human inspect them, recheck, then mutate by UID."""
+"""Plan exact operations, resolve consent, recheck state, then mutate by UID."""
 
 from __future__ import annotations
 
 from collections import defaultdict
 
-from . import inputs
+from . import consent, inputs
 from .context import Context
 from .contracts import BulkFlags, Fetched, MailError, Ref, Store
 from .mime import parse_message
+from .permissions import Scope
 from .settings import safe_name
 
 
@@ -24,18 +25,22 @@ def create_folder(ctx: Context, arg: inputs.NewFolder) -> dict:
     return {"status": "created", "folder": name}
 
 
-def _destination(ctx: Context, action: str, arg: inputs.Targets) -> tuple[str | None, dict[str, bool]]:
+def _destination(
+    ctx: Context, action: str, arg: inputs.Targets
+) -> tuple[str | None, dict[str, bool], Scope | None]:
     if isinstance(arg, inputs.MarkRead):
-        return None, {r"\Seen": arg.read}
+        return None, {r"\Seen": arg.read}, Scope("set_read_state")
     if isinstance(arg, inputs.MarkStar):
-        return None, {r"\Flagged": arg.starred}
+        return None, {r"\Flagged": arg.starred}, Scope("set_starred")
     if not ctx.store.capabilities().get("move"):
         raise MailError("unsupported", "此服务器未提供可安全使用的定向移动能力。")
     index = ctx.folders()
-    if isinstance(arg, inputs.Move):
-        return index.require(arg.destination), {}
-    role = {"archive_emails": "archive", "trash_emails": "trash", "move_to_junk": "junk"}[action]
-    return index.role(role), {}
+    destination = (
+        index.require(arg.destination)
+        if isinstance(arg, inputs.Move)
+        else index.role(consent.ROLES[action])
+    )
+    return destination, {}, consent.scope_for(action, destination, index)
 
 
 def _targets(ctx: Context, arg: inputs.Targets) -> list[Ref]:
@@ -103,7 +108,7 @@ def _apply_batch(
 def organize(ctx: Context, action: str, arg: inputs.Targets) -> dict:
     if not arg.preview_only:
         ctx.require_write()
-    destination, changes = _destination(ctx, action, arg)
+    destination, changes, scope = _destination(ctx, action, arg)
     refs = _targets(ctx, arg)
     if not refs:
         return {"status": "no_matches", "matched": 0, "items": [], "scope": "imap_visible"}
@@ -122,9 +127,10 @@ def organize(ctx: Context, action: str, arg: inputs.Targets) -> dict:
                 "message_id": ctx.refs.issue(ref),
             }
         )
+    permission = consent.plan_consent(ctx, scope, force=arg.require_confirmation)
     plan = {"count": len(refs), "destination": destination, "flags": changes, "messages": rows}
     if arg.preview_only:
-        return {"status": "preview", **plan}
+        return {"status": "preview", "authorization": permission.mode, **plan}
     preview = {"范围": f"仅本次选中的 {len(refs)} 封，限当前 IMAP 可见范围。"}
     if destination is not None:
         preview["目标文件夹"] = destination
@@ -135,11 +141,16 @@ def organize(ctx: Context, action: str, arg: inputs.Targets) -> dict:
         else:
             preview["新状态"] = "添加星标" if changes[r"\Flagged"] else "取消星标"
     preview["目标邮件"] = rows
-    ctx.approve(action, preview)
-    if destination is not None and _destination(ctx, action, arg)[0] != destination:
+    permission = permission.authorize(ctx, action, preview)
+    if destination is not None and _destination(ctx, action, arg) != (destination, changes, scope):
         raise MailError("folder_changed", "目标文件夹发生变化，未执行。")
 
     after = _snapshot(ctx.store, refs)
+    if permission.mode == "remembered" and any(
+        not _unchanged(before[ref], after.get(ref)) for ref in refs
+    ):
+        raise MailError("stale_reference", "确认期间目标邮件已变化，未保存授权或修改邮件。")
+    permission = permission.persist(ctx)
     results = {ref: {"message_id": ctx.refs.issue(ref)} for ref in refs}
     bulk = len(changes) == 1 and len(refs) > 1 and isinstance(ctx.store, BulkFlags)
     groups: dict[tuple, list[Ref]] = defaultdict(list)
@@ -163,7 +174,7 @@ def organize(ctx: Context, action: str, arg: inputs.Targets) -> dict:
                 results[ref].update(status="skipped", code="interrupted")
             continue
         try:
-            ctx.check_current()
+            permission.check(ctx)
             if len(group) > 1:
                 stopped = _apply_batch(ctx.store, group, after, changes, results)
                 continue
@@ -196,11 +207,14 @@ def organize(ctx: Context, action: str, arg: inputs.Targets) -> dict:
                 "profile_changed",
                 "not_configured",
                 "invalid_config",
+                "permissions_changed",
+                "permissions_unavailable",
             }
     items = list(results.values())
     partial = any(item["status"] not in {"updated", "unchanged"} for item in items)
     return {
         "status": "partial" if partial else "verified",
+        "authorization": permission.mode,
         "partial": partial,
         "matched": len(refs),
         "changed": sum(item["status"] == "updated" for item in items),

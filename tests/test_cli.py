@@ -6,7 +6,9 @@ import sys
 import pytest
 
 from qqmail import cli, settings
+from qqmail.consent import manage_permissions
 from qqmail.context import Context
+from qqmail.contracts import MailError
 
 from .fakes import ACCOUNT, MemoryStore
 
@@ -97,6 +99,25 @@ def test_profile_switch_requires_logout(local, monkeypatch):
     monkeypatch.setattr("builtins.input", lambda _: "changed@qq.com")
     assert _cli(monkeypatch, "setup") == 1
     assert settings.read_profile().address == ACCOUNT
+
+
+def test_rebinding_same_legacy_account_invalidates_first_permission_dialog(local, monkeypatch):
+    from types import SimpleNamespace
+
+    settings.save_profile(settings.Profile(address=ACCOUNT))
+    old = Context.local()
+    assert old.grants.snapshot() == (0, {})
+    monkeypatch.setattr(settings, "_backend", lambda: SimpleNamespace(get_password=lambda *_: None))
+
+    def rebind(req):
+        settings.forget(old.profile)
+        assert _cli(monkeypatch, "setup") == 0
+        return {"decision": "save", "grant": [req["options"][0]["id"]], "revoke": [], "days": 0}
+
+    with pytest.raises(MailError) as error:
+        manage_permissions(old, rebind)
+    assert error.value.code == "permissions_changed"
+    assert not Context.local().grants.snapshot()[1]
 
 
 def test_logout_decline_and_accept(local, monkeypatch):

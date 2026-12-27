@@ -98,7 +98,10 @@ class Targets(Input):
         None, description="与 message_ids 二选一。筛选不完整时不执行。"
     )
     preview_only: bool = Field(
-        False, description="仅查看计划，不弹窗或执行。实际操作时会重新筛选并在本机核准。"
+        False, description="仅查看计划和适用的确认方式，不弹窗或执行。实际操作会重新筛选。"
+    )
+    require_confirmation: bool = Field(
+        False, description="本次强制本人确认。false 仍受本机授权范围限制，无法授予权限。"
     )
 
     @model_validator(mode="after")

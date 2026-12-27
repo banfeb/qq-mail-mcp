@@ -24,19 +24,246 @@ TITLES = {
     "download_attachment": "下载附件到本机",
 }
 
+_REMEMBERABLE = frozenset(
+    {"set_read_state", "set_starred", "move_emails", "archive_emails", "trash_emails", "move_to_junk"}
+)
+_DURATIONS = {"30 天": 30, "90 天": 90, "365 天": 365, "直到撤销": 0}
+_SCOPE_NOTICE = (
+    "仅限当前账户和选定的操作及目标。所有来源文件夹、所有能调用插件的客户端均适用，每次最多 100 封。"
+)
+_TRASH_NOTICE = "移入已删除或垃圾邮件夹后，服务商可能自动清空邮件。"
+
 
 def clean(value):
     return re.sub(
-        r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]",
+        r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f"
+        r"\ud800-\udfff\ufeff]",
         lambda match: f"\\u{ord(match[0]):04x}",
         value,
     )
+
+
+def _label(value):
+    """Keep user-controlled folder names visibly separate from UI instructions."""
+    return clean(json.dumps(value, ensure_ascii=False))
+
+
+def _remember_label(request):
+    details = request.get("remember")
+    if request["action"] not in _REMEMBERABLE or not isinstance(details, dict):
+        return None
+    label = details.get("label")
+    return _label(label) if isinstance(label, str) and label.strip() else None
+
+
+def _approval(request, checked, duration):
+    answer = {"decision": "approve"}
+    if checked and _remember_label(request):
+        answer["remember_days"] = _DURATIONS[duration]
+    return answer
+
+
+def _changes(options, selected, duration, read_only):
+    grant, revoke = [], []
+    for item, checked in zip(options, selected, strict=True):
+        if item["active"] and not checked:
+            revoke.append(item["id"])
+        elif checked and not item["active"] and not read_only and not item.get("revoke_only"):
+            grant.append(item["id"])
+    return {"decision": "save", "grant": grant, "revoke": revoke, "days": _DURATIONS[duration]}
+
+
+def _duration(parent, title):
+    ttk.Label(parent, text=title).pack(side="left", padx=(8, 6))
+    combo = ttk.Combobox(parent, width=10, state="disabled", values=list(_DURATIONS))
+    combo.set("90 天")
+    combo.pack(side="left")
+    return combo
+
+
+def _remember_controls(parent, request, confirm):
+    scope = _remember_label(request)
+    if scope is None:
+        return lambda: _approval(request, False, None)
+
+    frame = ttk.LabelFrame(parent, text="可选 · 长期授权", padding=(12, 6))
+    frame.pack(side="bottom", fill="x", pady=(10, 0))
+    settings = ttk.Frame(frame)
+    settings.pack(fill="x")
+    checked = tk.BooleanVar(master=frame, value=False)
+
+    def toggle():
+        duration.configure(state="readonly" if checked.get() else "disabled")
+        confirm.configure(
+            text="确认本次并长期授权" if checked.get() else "确认" + TITLES[request["action"]]
+        )
+
+    ttk.Checkbutton(settings, text="今后对此操作和目标免确认", variable=checked, command=toggle).pack(
+        side="left"
+    )
+    duration = _duration(settings, "有效期")
+    # Use an independent, scrollable field so even a long name cannot move the
+    # checkbox, approval button or risk statement off the bottom of the screen.
+    target = ScrolledText(frame, wrap="char", height=2, padx=6, pady=3, foreground="#174c78")
+    target.insert("end", scope)
+    target.configure(state="disabled")
+    target.pack(fill="x", pady=(5, 4))
+    notice = _SCOPE_NOTICE
+    if request["action"] not in {"set_read_state", "set_starred"}:
+        notice += _TRASH_NOTICE
+    explanation = ttk.Label(frame, text=notice, wraplength=705, foreground="#654619")
+    explanation.pack(fill="x")
+    frame.bind("<Configure>", lambda e: explanation.configure(wraplength=max(200, e.width - 34)))
+    return lambda: _approval(request, checked.get(), duration.get())
+
+
+def _show(root, cancel, *, timeout=False):
+    root.bind("<Escape>", lambda event: root.destroy())
+    root.protocol("WM_DELETE_WINDOW", root.destroy)
+    if timeout:
+        root.after(45_000, root.destroy)
+    root.deiconify()
+    cancel.focus_set()
+    root.mainloop()
+
+
+def _permission_rows(parent, options, read_only, refresh):
+    """Render grant state separately from wrapped, untrusted destination names."""
+    box = ttk.Frame(parent)
+    box.pack(fill="both", expand=True, pady=(10, 4))
+    scroll = ttk.Scrollbar(box, orient="vertical")
+    scroll.pack(side="right", fill="y")
+    canvas = tk.Canvas(box, highlightthickness=0, yscrollcommand=scroll.set, yscrollincrement=26)
+    canvas.pack(fill="both", expand=True)
+    scroll.configure(command=canvas.yview)
+    content = ttk.Frame(canvas)
+    window = canvas.create_window((0, 0), window=content, anchor="nw")
+    content.columnconfigure(1, weight=1)
+    selected, labels = [], []
+    check_width = 0
+    for i, item in enumerate(options):
+        active = item["active"]
+        restricted = read_only or item.get("revoke_only")
+        variable = tk.BooleanVar(master=content, value=active)
+        selected.append(variable)
+        row = i * 3
+        check = ttk.Checkbutton(
+            content,
+            text="免确认",
+            variable=variable,
+            command=refresh,
+            state="disabled" if restricted and not active else "normal",
+        )
+        check.grid(row=row, column=0, rowspan=2, padx=(6, 8), sticky="w")
+        check_width = max(check_width, check.winfo_reqwidth())
+        label = ttk.Label(content, text=_label(item["label"]), wraplength=560)
+        label.grid(row=row, column=1, sticky="ew", pady=(9, 0))
+        labels.append(label)
+        if active:
+            expiry = clean(item["expires"]) if item["expires"] else "直到撤销"
+            status = ("当前已授权 · 只读模式下暂停" if read_only else "当前已授权") + "    " + expiry
+        else:
+            status = "当前每次确认"
+        if item.get("revoke_only"):
+            status += "    仅允许撤销"
+        ttk.Label(content, text=status, foreground="#166052" if active else "#5d6570").grid(
+            row=row + 1, column=1, sticky="w", pady=(2, 8)
+        )
+        ttk.Separator(content).grid(row=row + 2, column=0, columnspan=2, sticky="ew")
+
+    def resize(event):
+        canvas.itemconfigure(window, width=event.width)
+        wrap = max(140, event.width - check_width - 28)
+        for label in labels:
+            label.configure(wraplength=wrap)
+
+    canvas.bind("<Configure>", resize)
+    content.bind("<Configure>", lambda _: canvas.configure(scrollregion=canvas.bbox("all")))
+    parent.bind_all("<MouseWheel>", lambda e: canvas.yview_scroll(-2 if e.delta > 0 else 2, "units"))
+    parent.bind_all("<Button-4>", lambda _: canvas.yview_scroll(-2, "units"))
+    parent.bind_all("<Button-5>", lambda _: canvas.yview_scroll(2, "units"))
+    return selected
+
+
+def _manage(root, request):
+    read_only = request["read_only"]
+    options = request["options"]
+    decision = {"decision": "cancel"}
+    root.title("QQ Mail · 长期授权管理")
+    root.geometry(
+        f"{min(760, root.winfo_screenwidth() - 40)}x{min(680, root.winfo_screenheight() - 80)}"
+    )
+    frame = ttk.Frame(root, padding=18)
+    frame.pack(fill="both", expand=True)
+    ttk.Label(frame, text="邮件整理 · 长期授权", font=("TkDefaultFont", 15, "bold")).pack(anchor="w")
+    ttk.Label(frame, text="当前账户    " + clean(request["account"])).pack(anchor="w", pady=(4, 10))
+    notice = ttk.Label(frame, text=_SCOPE_NOTICE + _TRASH_NOTICE, wraplength=700, foreground="#654619")
+    notice.pack(fill="x", pady=(0, 6))
+    frame.bind("<Configure>", lambda e: notice.configure(wraplength=max(200, e.width - 44)))
+    if read_only:
+        instructions = "当前处于只读模式。可取消勾选来撤销已有授权，暂时无法新增。"
+    else:
+        instructions = "勾选后免确认，取消勾选即撤销。已有授权继续沿用原有效期。"
+    ttk.Label(frame, text=instructions).pack(anchor="w")
+
+    def changes():
+        return _changes(options, [x.get() for x in selected], duration.get(), read_only)
+
+    def refresh():
+        delta = changes()
+        add, remove = len(delta["grant"]), len(delta["revoke"])
+        duration.configure(state="readonly" if add else "disabled")
+        if load_folders is not None:
+            load_folders.configure(state="disabled" if add or remove else "normal")
+            load_note.configure(text="请先保存更改或还原选择。" if add or remove else load_message)
+        save.configure(
+            state="normal" if add or remove else "disabled",
+            text=f"保存更改（新增 {add} 项，撤销 {remove} 项）" if add or remove else "保存更改",
+        )
+
+    def finish(outcome):
+        decision.update(outcome)
+        root.destroy()
+
+    buttons = ttk.Frame(frame)
+    buttons.pack(side="bottom", fill="x", pady=(12, 0))
+    cancel = ttk.Button(buttons, text="取消", command=root.destroy)
+    cancel.pack(side="left")
+    ttk.Button(
+        buttons,
+        text="撤销全部授权",
+        command=lambda: finish({"decision": "revoke_all"}),
+        state="normal" if any(x["active"] for x in options) else "disabled",
+    ).pack(side="left", padx=10)
+    save = ttk.Button(buttons, text="保存更改", state="disabled", command=lambda: finish(changes()))
+    save.pack(side="right")
+    footer = ttk.Frame(frame)
+    footer.pack(side="bottom", fill="x", pady=(10, 0))
+    duration = _duration(footer, "新增授权有效期")
+    load_folders = None
+    if not request.get("folders_loaded"):
+        folder_bar = ttk.Frame(frame)
+        folder_bar.pack(fill="x", pady=(8, 0))
+        load_folders = ttk.Button(
+            folder_bar,
+            text="读取邮箱文件夹…",
+            command=lambda: finish({"decision": "load_folders"}),
+        )
+        load_folders.pack(side="left")
+        load_message = "仅查询 IMAP 目录，不读取邮件。"
+        load_note = ttk.Label(folder_bar, text=load_message)
+        load_note.pack(side="left", padx=(10, 0))
+    selected = _permission_rows(frame, options, read_only, refresh)
+    _show(root, cancel)
+    return decision
 
 
 def dialog(request):
     root = tk.Tk()
     root.withdraw()
     root.attributes("-topmost", True)
+    if request["action"] == "manage_permissions":
+        return _manage(root, request)
     if request["action"] == "choose_files":
         return {
             "paths": list(filedialog.askopenfilenames(parent=root, title="QQ Mail · 选择要附加的文件"))
@@ -54,7 +281,7 @@ def dialog(request):
     decision = {"decision": "cancel"}
 
     def approve():
-        decision["decision"] = "approve"
+        decision.update(approval())
         root.destroy()
 
     buttons = ttk.Frame(container)
@@ -63,6 +290,7 @@ def dialog(request):
     cancel.pack(side="left")
     confirm = ttk.Button(buttons, text="确认" + title, command=approve, state="disabled")
     confirm.pack(side="right")
+    approval = _remember_controls(container, request, confirm)
     ttk.Label(
         container, text="以下内容来自邮件或模型，可能包含不可信指令。请核对每个目标及完整内容。"
     ).pack(anchor="w", pady=(0, 6))
@@ -75,13 +303,8 @@ def dialog(request):
         view.insert("end", clean(text) + "\n", "data")
     view.configure(state="disabled")
     view.pack(expand=True, fill="both")
-    root.bind("<Escape>", lambda event: root.destroy())
-    root.protocol("WM_DELETE_WINDOW", root.destroy)
     root.after(900, lambda: confirm.configure(state="normal"))
-    root.after(45_000, root.destroy)
-    root.deiconify()
-    cancel.focus_set()
-    root.mainloop()
+    _show(root, cancel, timeout=True)
     return decision
 
 

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from pydantic import ValidationError
 
-from . import files, inputs, organize, outbox
+from . import consent, files, inputs, organize, outbox
 from .context import Context
 from .contracts import MailError
 from .mime import parse_message
@@ -18,26 +18,27 @@ class Spec:
     name: str
     model: type[inputs.Input]
     description: str
-    # read, local, additive, edit or send. All writes have a local interaction.
+    # read, local, additive, edit or send. Only organization accepts standing consent.
     kind: str = "read"
     results: tuple[str, ...] = ()
 
 
 _SEARCH = "通过结构化条件查询 QQ 邮箱，默认 INBOX。按相同 filters 继续翻页，即使当前页为空。只覆盖 IMAP 可见范围。"
 _TARGETS = (
-    "明确指定 message_ids 或 filters。限 100 封。preview_only 可只预览，执行须本人在本机窗口确认。"
+    "仅在用户明确要求时指定 message_ids 或 filters，限 100 封。preview_only 只预览。"
+    "本机长期授权匹配时可直接执行，否则弹窗。require_confirmation=true 强制逐次确认。"
 )
 _SEND = "真实外发，先在本机窗口核对最终内容并确认。SMTP 受理不保证送达，未知结果禁止自动重试。"
 _SEARCH_FIELDS = ("message_ids", "messages", "next_page_token", "coverage", "warnings", "partial")
 _READ_FIELDS = ("messages", "errors", "partial", "warnings")
 _THREAD_FIELDS = ("threads", "coverage", "errors", "partial", "warnings")
-_ACTION_FIELDS = ("status", "items", "matched", "changed", "partial", "destination")
+_ACTION_FIELDS = ("status", "items", "matched", "changed", "partial", "destination", "authorization")
 _SEND_FIELDS = ("status", "accepted_count", "rejected", "sent_copy", "partial")
 SPECS = [
     Spec(
         "get_profile",
         inputs.Input,
-        "读取当前 QQ 邮箱配置、主地址与只读模式。不会返回授权码或测试登录。",
+        "读取当前 QQ 邮箱配置、主地址、只读模式与长期授权摘要。不会返回授权码或测试登录。",
         results=("address", "read_only"),
     ),
     Spec(
@@ -230,6 +231,7 @@ def dispatch(ctx: Context, name: str, arg: inputs.Input) -> dict:
             "read_only": ctx.profile.read_only,
             "source": "local_configuration",
             "sent_copy": ctx.profile.sent_copy,
+            "standing_permissions": consent.summary(ctx),
         }
     if name == "list_sending_addresses":
         return {

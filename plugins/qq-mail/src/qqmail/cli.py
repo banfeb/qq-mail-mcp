@@ -25,6 +25,10 @@ def _parser() -> argparse.ArgumentParser:
     doctor = sub.add_parser("doctor", help="离线检查安装，按需探测 IMAP")
     doctor.add_argument("--probe", action="store_true", help="连接已配置邮箱，只查询协议功能与文件夹")
     doctor.add_argument("--dialog", action="store_true", help="测试本地确认窗口，不访问邮箱")
+    permissions = sub.add_parser("permissions", help="打开本机长期授权管理窗口", allow_abbrev=False)
+    alternatives = permissions.add_mutually_exclusive_group()
+    alternatives.add_argument("--status", action="store_true", help="离线查看已授权操作摘要")
+    alternatives.add_argument("--revoke-all", action="store_true", help="撤销当前账户的所有整理授权")
     for command, help_text in [
         ("setup", "首次绑定 QQ 邮箱或更换授权码"),
         ("configure", "调整目录及权限"),
@@ -133,6 +137,12 @@ def _setup(args) -> None:
         with warnings.catch_warnings():
             warnings.simplefilter("error", getpass.GetPassWarning)
             code = getpass.getpass("授权码 > ").strip()
+        if previous is None:
+            # A deleted or invalid profile must never restore grants from an old binding.
+            from .permissions import GrantStore
+
+            # Also invalidate a pending first grant (revision 0) in an older window.
+            GrantStore(settings.config_dir(), profile.address).clear()
         settings.save_secret(profile.address, code)
         del code
     settings.save_profile(profile)
@@ -179,6 +189,30 @@ def _doctor(args) -> None:
     print(json.dumps(info, indent=2, ensure_ascii=False))
 
 
+def _permissions(args) -> None:
+    from .consent import manage_permissions, summary
+    from .context import Context
+
+    ctx = Context.local()
+    try:
+        if args.status:
+            print(json.dumps(summary(ctx), ensure_ascii=False))
+        elif args.revoke_all:
+            ctx.check_current()
+            ctx.grants.clear()
+            print("已撤销当前邮箱的全部长期授权，今后的整理操作恢复逐次确认。")
+        else:
+            try:
+                from ._dialog import dialog
+            except ImportError:
+                raise MailError(
+                    "confirmation_unavailable", "长期授权设置需要本机图形桌面和 Python Tk。"
+                ) from None
+            print(manage_permissions(ctx, dialog))
+    finally:
+        ctx.close()
+
+
 def main() -> int:
     logging.disable(logging.CRITICAL)
     args = _parser().parse_args()
@@ -189,6 +223,8 @@ def main() -> int:
             start()
         elif args.command == "doctor":
             _doctor(args)
+        elif args.command == "permissions":
+            _permissions(args)
         elif args.command in {"setup", "configure"}:
             _setup(args)
         elif args.command == "logout":
