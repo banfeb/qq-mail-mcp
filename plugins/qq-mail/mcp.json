@@ -1,0 +1,31 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "qq-mail": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--quiet",
+        "--frozen",
+        "--no-dev",
+        "--python",
+        "3.12",
+        "--project",
+        "${PLUGIN_ROOT}",
+        "python",
+        "-I",
+        "-B",
+        "-m",
+        "qqmail",
+        "serve"
+      ],
+      "cwd": "${PLUGIN_DATA}",
+      "env": {
+        "UV_PROJECT_ENVIRONMENT": "${PLUGIN_DATA}/venv-0.1.1",
+        "PYTHONUTF8": "1",
+        "PYTHONDONTWRITEBYTECODE": "1"
+      }
+    }
+  }
+}

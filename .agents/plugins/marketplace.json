@@ -1,0 +1,17 @@
+{
+  "name": "qq-mail-local",
+  "plugins": [
+    {
+      "name": "qq-mail",
+      "source": {
+        "source": "local",
+        "path": "./plugins/qq-mail"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

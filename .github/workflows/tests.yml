@@ -1,0 +1,30 @@
+name: Offline tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/.venv
+      PYTHONUTF8: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.8.13"
+      - run: uv sync --project plugins/qq-mail --frozen --python 3.12
+      - run: uv run --project plugins/qq-mail --frozen ruff check --config plugins/qq-mail/pyproject.toml plugins/qq-mail/src tests scripts
+      - run: uv run --project plugins/qq-mail --frozen ruff format --config plugins/qq-mail/pyproject.toml --check plugins/qq-mail/src tests scripts
+      - run: uv run --project plugins/qq-mail --frozen python -m pytest -q tests
+      - run: uv run --project plugins/qq-mail --frozen python scripts/package.py

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "qq-mail",
+  "version": "0.1.1",
+  "description": "本地管理个人 QQ 邮箱，支持搜索、会话、附件、草稿、整理与收发。第三方个人项目。",
+  "author": {
+    "name": "QQ Mail contributors"
+  },
+  "keywords": [
+    "qq-mail",
+    "imap",
+    "smtp",
+    "邮件"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "QQ Mail",
+        "shortDescription": "搜索、整理和收发个人 QQ 邮件",
+        "longDescription": "通过本机 IMAP 和 SMTP 连接个人 QQ 邮箱。支持中文搜索、会话、附件、草稿和回复。写操作需在本机确认。独立第三方项目，与腾讯无隶属关系。",
+        "category": "Productivity",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "brandColor": "#116A86",
+        "defaultPrompt": [
+          "找出本周有附件的未读邮件，保持未读。",
+          "列出最近的草稿。",
+          "先预览上个月可以归档的账单。"
+        ]
+      }
+    }
+  }
+}

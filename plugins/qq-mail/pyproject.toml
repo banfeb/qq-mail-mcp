@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling>=1.26,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "qq-mail-mcp"
+version = "0.1.1"
+description = "Local QQ Mail connector for Codex over MCP stdio"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=1.23,<2",
+    "imapclient>=3.0.1,<4",
+    "pydantic>=2.11,<3",
+    "keyring>=25.6,<26",
+    "nh3>=0.3,<0.4",
+    "platformdirs>=4.3,<5",
+    "pypdf>=6.9,<8",
+    "defusedxml>=0.7.1,<1",
+    "pywin32>=308; sys_platform == 'win32'",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.4,<10", "ruff>=0.12,<1", "build>=1.2,<2"]
+
+[project.scripts]
+qq-mail = "qqmail.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/qqmail"]
+
+[tool.ruff]
+line-length = 104
+target-version = "py311"
+
+[tool.ruff.lint.isort]
+known-first-party = ["qqmail", "tests"]

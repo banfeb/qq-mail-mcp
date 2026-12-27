@@ -1,0 +1,36 @@
+# Local environments and verification artifacts
+.venv/
+.uv-cache/
+.pytest_cache/
+.ruff_cache/
+.qa/
+__pycache__/
+*.py[cod]
+.coverage*
+htmlcov/
+dist/
+build/
+*.egg-info/
+.mypy_cache/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Keep account state, traces, downloads and raw mail out of git
+.env
+.env.*
+*.log
+*.eml
+*.mbox
+*.msg
+*.db
+*.db-*
+*.sqlite*
+profile.json
+credentials*.json
+secrets*.json
+*.pem
+*.key
+attachments/
+downloads/
