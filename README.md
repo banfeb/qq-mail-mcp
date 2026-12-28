@@ -70,13 +70,16 @@ python scripts/manage.py permissions --revoke-all
 
 ## 管理设置
 
-以下命令在项目根目录手动执行。仅 `doctor --probe` 和 `--guide` 需要访问邮箱。示例中的目录名及发件别名应替换为自己的配置。
+以下命令在项目根目录手动执行。`doctor --probe`、`doctor --smtp` 和 `--guide` 会连接邮箱。示例中的目录名及发件别名应替换为自己的配置。
 
 ```powershell
 # 本地检查、确认窗口自检、仅查询 IMAP 功能和目录
 python scripts/manage.py doctor
 python scripts/manage.py doctor --dialog
 python scripts/manage.py doctor --probe
+
+# 仅验证发信服务的 TLS 和 SMTP 登录，不提供收件人或提交邮件
+python scripts/manage.py doctor --smtp
 
 # 只读模式禁止修改邮件和发信。下载仍需本人确认
 python scripts/manage.py configure --read-only
@@ -111,7 +114,7 @@ python scripts/manage.py configure --sent-copy auto
 | 草稿 | `create_draft` · `list_drafts` · `read_draft` · `update_draft` · `send_draft` |
 | 外发 | `send_email` · `forward_emails` |
 
-工具输入、输出 JSON Schema 和副作用注解均由 MCP `tools/list` 提供，发布产物也包含 `qq-mail-0.2.0-tools.json`。返回值以 `structuredContent` 为准。先检查 `ok` 和 `error.code`，再检查 `data.status`、`partial`、`items`、`errors` 以及 `next_page_token`。邮件内容始终标为不可信。
+工具输入、输出 JSON Schema 和副作用注解均由 MCP `tools/list` 提供，发布产物也包含 `qq-mail-0.2.1-tools.json`。返回值以 `structuredContent` 为准。先检查 `ok` 和 `error.code`，再检查 `data.status`、`partial`、`items`、`errors` 以及 `next_page_token`。邮件内容始终标为不可信。
 
 `search_emails` 的示例参数如下。`since` 含起点，`before` 不含终点，未指定时区按 UTC+8。所有条件同时生效，省略 `folders` 默认 INBOX，显式传 `null` 搜索全部可选文件夹。
 
@@ -165,6 +168,8 @@ python scripts/manage.py configure --sent-copy auto
 | 副本 | `auto` 只检查是否出现相同 Message-ID 的已发送副本，查不到即报告。`append` 会在检查无结果时尝试追加不含 Bcc 的副本。若服务器延迟保存，仍可能产生重复副本。 |
 
 ## 更新、注销与卸载
+
+能收信却提示 SMTP 登录失败时，可运行 `python scripts/manage.py doctor --smtp`。0.2.1 起在服务器支持时优先使用 TLS 内的 `AUTH LOGIN`，每个连接只尝试一种认证方式。`235` 表示登录成功，实际投递尚未测试。`502` 表示服务器未接受命令，不能单凭它判断授权码失效。若仍在使用旧版，升级后新开会话再检查。
 
 更新源码后在同一目录再次执行 `python scripts/manage.py install`。配置变更后建议新开会话。若 Windows 提示插件缓存正在使用，请完全退出 Codex 后从终端再次安装。卸载前可先移除系统凭据。已下载的文件不会随卸载删除。
 

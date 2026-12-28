@@ -19,7 +19,7 @@ uv sync --project plugins/qq-mail --frozen --python 3.12
 
 | 范围 | 重点验证 |
 |---|---|
-| IMAP 和 SMTP | 使用 IMAPClient 和 smtplib 解析模拟协议响应。验证 TLS 参数、中文文件夹、UIDVALIDITY、BODY.PEEK、BODYSTRUCTURE、MOVE、UIDPLUS、APPEND、收件人拒绝及最终响应丢失。 |
+| IMAP 和 SMTP | 使用 IMAPClient 和 smtplib 解析模拟协议响应。验证 TLS 参数、中文文件夹、UIDVALIDITY、BODY.PEEK、BODYSTRUCTURE、MOVE、UIDPLUS、APPEND、收件人拒绝及最终响应丢失。覆盖服务器同时声明 LOGIN 与 PLAIN、只提供 PLAIN、登录被拒绝后停止以及诊断时不发送信封和正文。 |
 | MIME 与文档 | 中文编码、嵌套结构、重复文件名、CID 图片、HTML 清洗、签名草稿、密送剥离、回复全部和 EML 转发。PDF 及 Office 预览覆盖异常文档和解压限制。 |
 | 查询 | 时区边界、关键词、标记、附件、跨夹分页、超出预算、游标失效、引用图缺失与循环。 |
 | 写入 | 确认取消和超时、预览后新增或变更、账户切换、按文件夹合并 UID STORE、部分失败、丢失的 UID、草稿替换与副本、重复提交抑制。 |
@@ -55,6 +55,7 @@ Windows 正在运行的旧版会话可能持有缓存目录。发布新版时应
 建议准备专用测试邮箱、两个可控收件地址、仅包含合成数据的文档和独立测试文件夹。每一步均应由用户在本机操作，账号绑定与签发授权码不应交给模型。
 
 1. 初始绑定时加 `--read-only --guide`，检查 `doctor --probe` 返回的目录及协议扩展。确认 QQ 邮箱网页端设置的历史收取范围。
+   - 发信服务可单独运行 `python scripts/manage.py doctor --smtp`。只验证登录，返回 `authenticated`、`method` 和数字状态码。默认 `doctor` 和仅 IMAP 的 `--probe` 都不会触发 SMTP 登录。
 2. 在网页端记下测试信的未读、星标与附件内容。搜索、分页、长信续读、读取会话和下载后再核对。预期未读标志保持不变。
 3. 关闭只读模式。先取消一次写入确认，核实未发生变化。再测试新建、移动、已读、未读、星标、按条件归档和普通删除。检查相邻邮件不受影响。
    - 可选的长期授权验收仅用专用测试账户。通过 `permissions.cmd` 为一个测试文件夹授权，确认重开会话后移动到它无需插件弹窗，移往其他目标仍要求确认。使用 `require_confirmation=true` 临时恢复弹窗。撤销授权后在原会话预览同一操作，应返回 `required`。

@@ -10,7 +10,7 @@ from qqmail.consent import manage_permissions
 from qqmail.context import Context
 from qqmail.contracts import MailError
 
-from .fakes import ACCOUNT, MemoryStore
+from .fakes import ACCOUNT, MemoryStore, Sink
 
 
 def _cli(monkeypatch, *args):
@@ -82,6 +82,30 @@ def test_probe_cannot_access_body_or_send(local, monkeypatch, capsys):
     result = json.loads(capsys.readouterr().out)
     assert result["roles"]["trash"] == "Trash" and result["imap"]["move"] is True
     assert not store.writes
+
+
+def test_smtp_diagnostic_is_opt_in_and_never_submits(local, monkeypatch, capsys):
+    assert _cli(monkeypatch, "setup", "--read-only") == 0
+    capsys.readouterr()
+    sender = Sink()
+    requested = []
+
+    def get_sender(self):
+        requested.append(True)
+        return sender
+
+    monkeypatch.setattr(Context, "sender", property(get_sender))
+    monkeypatch.setattr(Context, "store", property(lambda _: pytest.fail("unexpected IMAP access")))
+    assert _cli(monkeypatch, "doctor") == 0
+    assert json.loads(capsys.readouterr().out)["smtp"] == "not_tested"
+    assert not requested
+    assert _cli(monkeypatch, "doctor", "--smtp") == 0
+    output = capsys.readouterr().out
+    result = json.loads(output)
+    assert result["smtp"] == {"authenticated": True, "method": "LOGIN", "code": 235}
+    assert result["imap"] == "not_tested"
+    assert len(requested) == 1 and not sender.mails
+    assert local[0] not in output and ACCOUNT not in output
 
 
 def test_choose_unmapped_folders(local, monkeypatch):

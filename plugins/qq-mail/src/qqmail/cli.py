@@ -22,8 +22,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=__version__)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("serve", help="运行 STDIO MCP 服务")
-    doctor = sub.add_parser("doctor", help="离线检查安装，按需探测 IMAP")
+    doctor = sub.add_parser("doctor", help="离线检查安装，按需探测 IMAP 或 SMTP", allow_abbrev=False)
     doctor.add_argument("--probe", action="store_true", help="连接已配置邮箱，只查询协议功能与文件夹")
+    doctor.add_argument("--smtp", action="store_true", help="只验证 SMTP 登录，不提交邮件")
     doctor.add_argument("--dialog", action="store_true", help="测试本地确认窗口，不访问邮箱")
     permissions = sub.add_parser("permissions", help="打开本机长期授权管理窗口", allow_abbrev=False)
     alternatives = permissions.add_mutually_exclusive_group()
@@ -162,6 +163,7 @@ def _doctor(args) -> None:
         "transport": "stdio",
         "configured": (settings.config_dir() / "profile.json").is_file(),
         "imap": "not_tested",
+        "smtp": "not_tested",
     }
     try:
         import tkinter
@@ -174,16 +176,20 @@ def _doctor(args) -> None:
             "test_dialog", "离线自检", {"说明": "此测试不会访问邮箱，不会发送或修改任何内容。"}
         )
         info["dialog"] = "approved"
-    if args.probe:
+    if args.probe or args.smtp:
         ctx = Context.local()
         try:
-            folders = ctx.folders()
-            info.update(
-                imap=ctx.store.capabilities(),
-                roles=folders.mappings,
-                unresolved_roles=folders.issues,
-                selectable_folders=list(folders.selectable),
-            )
+            if args.probe:
+                folders = ctx.folders()
+                info.update(
+                    imap=ctx.store.capabilities(),
+                    roles=folders.mappings,
+                    unresolved_roles=folders.issues,
+                    selectable_folders=list(folders.selectable),
+                )
+            if args.smtp:
+                ctx.check_current()
+                info["smtp"] = ctx.sender.probe()
         finally:
             ctx.close()
     print(json.dumps(info, indent=2, ensure_ascii=False))

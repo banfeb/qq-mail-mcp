@@ -143,6 +143,9 @@ class Sink:
         self.error = None
         self.rejected = {}
 
+    def probe(self):
+        return {"authenticated": True, "method": "LOGIN", "code": 235}
+
     def submit(self, sender, recipients, raw):
         self.mails.append((sender, recipients, raw))
         if self.error:

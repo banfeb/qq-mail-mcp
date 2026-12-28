@@ -21,6 +21,9 @@ _MAIL = (
     b"Subject: Synthetic SMTP test\r\n\r\n.First line\r\n"
 )
 _EHLO = b"250-relay.example.test\r\n250 AUTH LOGIN"
+_MULTI_AUTH = b"250-relay.example.test\r\n250 AUTH LOGIN PLAIN XOAUTH2 LOGIN"
+_PLAIN_ONLY = b"250-relay.example.test\r\n250 AUTH PLAIN"
+_LOGIN_CHALLENGES = (b"334 " + b64encode(b"Username:"), b"334 " + b64encode(b"Password:"))
 _OK = b"250 OK"
 _READY = b"354 send data"
 _GREETING = b"220 ready"
@@ -46,8 +49,7 @@ class _Wire:
         self.replies(
             _GREETING,
             hello,
-            b"334 " + b64encode(b"Username:"),
-            b"334 " + b64encode(b"Password:"),
+            *_LOGIN_CHALLENGES,
             login,
             *rest,
         )
@@ -111,6 +113,68 @@ def test_tls_ehlo_challenge_login_exact_size_and_dot_stuffing(wire, size):
         _MAIL.replace(b".First", b"..First") + b".\r\n",
     ]
     assert _HIDDEN.encode() not in wire.commands[-1]
+
+
+def _login_commands(wire):
+    return [
+        b"ehlo [127.0.0.1]\r\n",
+        b"AUTH LOGIN\r\n",
+        b64encode(_ACCOUNT.encode()) + b"\r\n",
+        b64encode(wire.secret.encode()) + b"\r\n",
+    ]
+
+
+@pytest.mark.parametrize("operation", ["submit", "probe"])
+@pytest.mark.parametrize("method", ["LOGIN", "PLAIN"])
+def test_prefer_challenge_login_and_use_initial_plain_only_as_fallback(wire, operation, method):
+    if method == "LOGIN":
+        # Match the duplicated mechanism in QQ's EHLO. PLAIN must never precede LOGIN.
+        negotiation = (_MULTI_AUTH, *_LOGIN_CHALLENGES)
+        expected = _login_commands(wire)
+    else:
+        negotiation = (_PLAIN_ONLY,)
+        credentials = b64encode(b"\0" + _ACCOUNT.encode() + b"\0" + wire.secret.encode())
+        expected = [b"ehlo [127.0.0.1]\r\n", b"AUTH PLAIN " + credentials + b"\r\n"]
+    rest = (_OK, _OK, _READY, _OK) if operation == "submit" else ()
+    wire.replies(_GREETING, *negotiation, b"235 private details", *rest)
+    if operation == "probe":
+        result = SmtpSender(_ACCOUNT, wire.secret).probe()
+        assert result == {"authenticated": True, "method": method, "code": 235}
+        assert wire.commands == expected
+    else:
+        assert wire.submit(_TO) == Delivery([_TO], {})
+        assert wire.commands[: len(expected) + 1] == [
+            *expected,
+            b"mail FROM:<alias@example.test>\r\n",
+        ]
+        assert wire.commands.count(b"data\r\n") == 1
+    assert wire.closed
+
+
+@pytest.mark.parametrize("operation", ["submit", "probe"])
+@pytest.mark.parametrize(("code", "challenges"), [(502, 0), (535, 2), (454, 1), (503, 0)])
+def test_auth_rejection_never_retries_or_submits(wire, operation, code, challenges, caplog, capsys):
+    caplog.set_level(logging.DEBUG)
+    refusal = f"{code} private details {_ACCOUNT} {wire.secret}".encode()
+    wire.replies(_GREETING, _MULTI_AUTH, *_LOGIN_CHALLENGES[:challenges], refusal)
+    with pytest.raises(MailError) as error:
+        if operation == "probe":
+            SmtpSender(_ACCOUNT, wire.secret).probe()
+        else:
+            wire.submit(_TO)
+    assert error.value.code == "authentication_failed"
+    assert str(code) in error.value.message
+    assert error.value.retryable == (400 <= code < 500)
+    assert wire.commands == _login_commands(wire)[: 2 + challenges]
+    output = capsys.readouterr()
+    visible = str(error.value.public()) + caplog.text + output.out + output.err
+    for sensitive in (
+        _ACCOUNT,
+        wire.secret,
+        "private details",
+        b64encode(wire.secret.encode()).decode(),
+    ):
+        assert sensitive not in visible
 
 
 def test_too_large_rejected_before_mail_from(wire):
