@@ -11,15 +11,18 @@ from mcp import ClientSession, StdioServerParameters, stdio_client
 from qqmail.tools import REGISTRY
 
 
-def test_complete_stdio_roundtrip():
-    anyio.run(_roundtrip)
+def test_complete_stdio_roundtrip(tmp_path):
+    anyio.run(_roundtrip, tmp_path.resolve(strict=True))
 
 
-async def _roundtrip():
+async def _roundtrip(temp_root: Path):
+    # Keep the synthetic export in pytest's own directory. On Windows, the
+    # inherited TEMP can use a DOS short alias, which cannot be approved.
+    temp_env = {name: str(temp_root) for name in ("TMPDIR", "TEMP", "TMP")}
     params = StdioServerParameters(
         command=sys.executable,
         args=["-X", "utf8", "-m", "tests.stdio_fixture"],
-        env={"PYTHONDONTWRITEBYTECODE": "1"},
+        env={"PYTHONDONTWRITEBYTECODE": "1", **temp_env},
         cwd=Path(__file__).resolve().parents[1],
     )
     async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as client:
@@ -82,6 +85,7 @@ async def _roundtrip():
         file_args = {"message_id": mid, "attachment_id": msg["attachments"][0]["attachment_id"]}
         assert (await call("read_attachment", **file_args))["content"] == "synthetic file"
         saved = await call("download_attachment", **file_args)
+        assert Path(saved["path"]).is_relative_to(temp_root)
         assert Path(saved["path"]).read_bytes() == b"synthetic file"
         assert (await call("list_folders"))["folders"][0]["unread"] == 2
 
