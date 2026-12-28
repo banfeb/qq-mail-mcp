@@ -104,15 +104,34 @@ async def _roundtrip():
         assert "reply@example.org" in body["to"] and "review@example.org" in body["cc"]
         patch = await call("update_draft", draft_id=draft["draft_id"], text="改后正文")
         assert patch["draft_id"] != draft["draft_id"] and not patch["partial"]
-        sent = await call("send_draft", draft_id=patch["draft_id"])
+        # This synthesized local file travels through the real MCP schema and
+        # subprocess; it must not trigger a second picker or appear in results.
+        authorized = {"local_path": saved["path"]}
+        sent = await call("send_draft", draft_id=patch["draft_id"], attachments=[authorized])
         assert sent["status"] == "submitted" and sent["accepted_count"] == 3
+        assert saved["path"] not in str(sent)
         assert not (await call("list_drafts"))["drafts"]
         new = await call(
-            "send_email", to=["reader@example.org"], subject="合成测试", html="<b>新信</b>"
+            "send_email",
+            to=["reader@example.org"],
+            subject="合成测试",
+            html="<b>新信</b>",
+            attachments=[authorized],
         )
         assert new["status"] == "submitted"
-        forwarded = await call("forward_emails", message_ids=ids, to=["reader@example.org"])
+        forwarded = await call(
+            "forward_emails", message_ids=ids, to=["reader@example.org"], attachments=[authorized]
+        )
         assert forwarded["items"][0]["status"] == "submitted"
+        unsafe = await client.call_tool(
+            "send_email",
+            {
+                "to": ["reader@example.org"],
+                "attachments": [{"local_path": str(Path(saved["path"]).parent / ".env")}],
+            },
+        )
+        assert unsafe.isError and unsafe.structuredContent["error"]["code"] == "unsafe_file"
+        assert str(Path(saved["path"]).parent) not in str(unsafe)
 
         await call("create_folder", name="测试邮件夹")
         await call("set_read_state", message_ids=ids, read=True)

@@ -10,29 +10,11 @@ from email.parser import BytesParser
 from email.utils import parseaddr
 
 from . import inputs
+from .attachment_plan import AttachmentPlan
 from .context import Context
 from .contracts import Attachment, Fetched, MailError, Ref
-from .files import MAX_ATTACHMENT_BYTES
 from .imap_store import matches_append
-from .mime import compose, get_attachment, parse_message, prepare_send
-
-
-def attachment(ctx: Context, part: inputs.Part) -> Attachment:
-    return get_attachment(ctx.fetch(ctx.refs.resolve(part.message_id)).raw, part.attachment_id)
-
-
-def _attachments(ctx: Context, arg: inputs.Content) -> list[Attachment]:
-    files = []
-    total = 0
-    for item in arg.attachments:
-        file = (
-            ctx.files.get(item.file_id) if isinstance(item, inputs.LocalFile) else attachment(ctx, item)
-        )
-        total += len(file.data)
-        if total > MAX_ATTACHMENT_BYTES:
-            raise MailError("attachment_limit", "附件总大小超过 20 MiB。")
-        files.append(file)
-    return files
+from .mime import append_approved_files, compose, parse_message, prepare_send
 
 
 def _identity(ctx: Context, requested: str | None, old: Fetched | None = None) -> str:
@@ -43,7 +25,9 @@ def _identity(ctx: Context, requested: str | None, old: Fetched | None = None) -
     return ctx.profile.choose_sender(requested)
 
 
-def _build(ctx: Context, arg: inputs.Compose, sender: str, old: Fetched | None = None) -> bytes:
+def _build(
+    ctx: Context, arg: inputs.Compose, sender: str, files: AttachmentPlan, old: Fetched | None = None
+) -> bytes:
     parent = None
     if arg.reply_message_id:
         parent = ctx.fetch(ctx.refs.resolve(arg.reply_message_id)).raw
@@ -52,7 +36,7 @@ def _build(ctx: Context, arg: inputs.Compose, sender: str, old: Fetched | None =
         fields=arg.fields(),
         parent=parent,
         existing=old.raw if old else None,
-        attachments=_attachments(ctx, arg),
+        attachments=files.ready,
         keep_attachments=arg.keep_attachments if isinstance(arg, inputs.PatchDraft) else True,
         quote_parent=arg.quote_parent,
         reply_all=arg.reply_all,
@@ -123,15 +107,19 @@ def save_draft(ctx: Context, arg: inputs.Compose) -> dict:
         old = ctx.draft(arg.draft_id)
     box = ctx.folders().role("drafts")
     sender = _identity(ctx, arg.from_address, old)
-    raw = _build(ctx, arg, sender, old)
+    files = AttachmentPlan.prepare(ctx, arg.attachments)
+    raw = _build(ctx, arg, sender, files, old)
     preview = {"保存到": box, **_preview(raw)}
+    files.describe(preview)
     if old:
         preview["旧版处理"] = "新版本核验后尝试将旧版移至已删除。若无法安全移动，将保留旧版。"
-    ctx.approve("update_draft" if old else "create_draft", preview)
+    extra = files.approve(ctx, "update_draft" if old else "create_draft", preview)
+    raw = append_approved_files(raw, extra)
     if box != ctx.folders().role("drafts"):
         raise MailError("folder_changed", "草稿箱映射已改变，未写入。")
     if old:
         _verify_old(ctx, old)
+    ctx.check_current()
     new = ctx.store.append(box, raw, [r"\Seen", r"\Draft"])
     result = {"draft_id": ctx.refs.issue(new), "status": "saved", "partial": False}
     # Some providers normalize MIME or add headers. Only retire a previous
@@ -215,8 +203,10 @@ class _Prepared:
     source: Ref | None = None
 
 
-def _prepare(sender: str, raw: bytes, source: Ref | None = None) -> _Prepared:
-    wire, recipients = prepare_send(raw, sender=sender)
+def _prepare(
+    sender: str, raw: bytes, source: Ref | None = None, *, extra: list[Attachment] | None = None
+) -> _Prepared:
+    wire, recipients = prepare_send(raw, sender=sender, attachments=extra)
     return _Prepared(sender, wire, recipients, _preview(raw, wire=wire, recipients=recipients), source)
 
 
@@ -277,18 +267,20 @@ def send(ctx: Context, arg: inputs.Compose | inputs.SendDraft) -> dict:
     ctx.require_write()
     old = ctx.draft(arg.draft_id) if isinstance(arg, inputs.SendDraft) else None
     sender = _identity(ctx, arg.from_address, old)
+    files = AttachmentPlan.prepare(ctx, arg.attachments)
     if isinstance(arg, inputs.SendDraft):
         assert old is not None
-        raw = old.raw
+        prepared = _prepare(sender, old.raw, extra=files.ready)
     else:
-        raw = _build(ctx, arg, sender)
-    prepared = _prepare(sender, raw)
+        prepared = _prepare(sender, _build(ctx, arg, sender, files))
+    files.describe(prepared.preview)
     preview = {"发送说明": _notice(ctx)}
     if old:
         preview["草稿处理"] = "全部收件人获 SMTP 接受后，尝试将该版本移至已删除。"
     if isinstance(arg, inputs.Compose) and arg.reply_message_id:
         preview["回复说明"] = "收件人可能来自邮件的 Reply-To。请核对真实地址。"
-    ctx.approve("send_draft" if old else "send_email", {**preview, **prepared.preview})
+    extra = files.approve(ctx, "send_draft" if old else "send_email", {**preview, **prepared.preview})
+    prepared.wire = append_approved_files(prepared.wire, extra)
     if old:
         _verify_old(ctx, old)
     return _submit(ctx, prepared, old)
@@ -297,17 +289,18 @@ def send(ctx: Context, arg: inputs.Compose | inputs.SendDraft) -> dict:
 def forward(ctx: Context, arg: inputs.Forward) -> dict:
     ctx.require_write()
     sender = _identity(ctx, arg.from_address)
-    attached = _attachments(ctx, arg)
+    files = AttachmentPlan.prepare(ctx, arg.attachments)
     planned: list[_Prepared] = []
     total = 0
     for message_id in dict.fromkeys(arg.message_ids):
         source = ctx.refs.resolve(message_id)
         fetched = ctx.fetch(source)
-        raw = compose(sender=sender, fields=arg.fields(), attachments=attached, forward=fetched.raw)
+        raw = compose(sender=sender, fields=arg.fields(), attachments=files.ready, forward=fetched.raw)
         total += len(raw)
         if total > 48 * 1024 * 1024:
             raise MailError("attachment_limit", "转发总量过大，请分批选择。")
         prepared = _prepare(sender, raw, source)
+        files.describe(prepared.preview)
         header = parse_message(fetched.raw, mode="text", max_chars=1500)
         prepared.preview["原信（完整转发，含附件）"] = {
             "folder": source.folder,
@@ -320,7 +313,8 @@ def forward(ctx: Context, arg: inputs.Forward) -> dict:
             "原附件": header["attachments"],
         }
         planned.append(prepared)
-    ctx.approve(
+    extra = files.approve(
+        ctx,
         "forward_emails",
         {
             "发送说明": _notice(ctx),
@@ -328,6 +322,15 @@ def forward(ctx: Context, arg: inputs.Forward) -> dict:
             "待发邮件": [p.preview for p in planned],
         },
     )
+    # All messages use the same approved snapshots. Finish the full batch before
+    # opening SMTP so a changed file or oversize message cannot cause partial sends.
+    if extra:
+        total = 0
+        for prepared in planned:
+            prepared.wire = append_approved_files(prepared.wire, extra)
+            total += len(prepared.wire)
+            if total > 48 * 1024 * 1024:
+                raise MailError("attachment_limit", "转发总量过大，请分批选择。")
     items = []
     stopped = False
     for prepared in planned:

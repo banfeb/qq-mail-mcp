@@ -149,7 +149,7 @@ def _read_selected(path: Path, remaining: int) -> Attachment:
 
 class LocalFiles:
     def __init__(self):
-        self._files: dict[str, tuple[float, Attachment]] = {}
+        self._files: dict[str, tuple[float, Attachment, Path]] = {}
 
     def expire(self) -> None:
         now = time.monotonic()
@@ -160,25 +160,30 @@ class LocalFiles:
             raise MailError("attachment_limit", "每次可选择 1 到 20 个文件。")
         self.expire()
         remaining = MAX_ATTACHMENT_BYTES
-        added: dict[str, tuple[float, Attachment]] = {}
+        added: dict[str, tuple[float, Attachment, Path]] = {}
         for path in paths:
             item = _read_selected(path, remaining)
             remaining -= len(item.data)
-            added["f_" + secrets.token_urlsafe(18)] = (time.monotonic() + LIFETIME, item)
+            added["f_" + secrets.token_urlsafe(18)] = (time.monotonic() + LIFETIME, item, path)
         if (
             len(self._files) + len(added) > 60
-            or sum(len(file.data) for _, file in self._files.values())
+            or sum(len(file.data) for _, file, _ in self._files.values())
             > MAX_ATTACHMENT_BYTES + remaining
         ):
             raise MailError("staging_full", "临时附件区已满。请等待旧引用过期或重新启动连接器。")
         self._files.update(added)
-        return [{"file_id": key, **metadata(file)} for key, (_, file) in added.items()]
+        return [{"file_id": key, **metadata(file)} for key, (_, file, _) in added.items()]
 
     def get(self, file_id: str) -> Attachment:
+        return self.selected(file_id)[0]
+
+    def selected(self, file_id: str) -> tuple[Attachment, Path]:
+        """Only the local confirmation window receives the selected source path."""
         self.expire()
         if file_id not in self._files:
             raise MailError("stale_file", "附件引用已过期，请重新选择。")
-        return self._files[file_id][1]
+        _, file, path = self._files[file_id]
+        return file, path
 
 
 def safe_download_name(name: str) -> str:

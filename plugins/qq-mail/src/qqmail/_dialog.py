@@ -32,6 +32,8 @@ _SCOPE_NOTICE = (
     "仅限当前账户和选定的操作及目标。所有来源文件夹、所有能调用插件的客户端均适用，每次最多 100 封。"
 )
 _TRASH_NOTICE = "移入已删除或垃圾邮件夹后，服务商可能自动清空邮件。"
+_WITH_FILES = {"send_email", "send_draft", "forward_emails", "create_draft", "update_draft"}
+_ADDRESSES = ("实际投递地址（含密送）", "收件人", "抄送", "密送", "发件人")
 
 
 def clean(value):
@@ -46,6 +48,78 @@ def clean(value):
 def _label(value):
     """Keep user-controlled folder names visibly separate from UI instructions."""
     return clean(json.dumps(value, ensure_ascii=False))
+
+
+def _single_line(value):
+    # Preserve Windows path separators, but never let user data inject new rows.
+    return clean(value).replace("\n", r"\n").replace("\t", r"\t")
+
+
+def _attachment_review(action, preview):
+    if action not in _WITH_FILES or "本机附件" not in preview:
+        return None
+    files = preview["本机附件"]
+    if not isinstance(files, list):
+        raise TypeError("附件列表无效。")
+    if not files:
+        return None
+    rows = []
+    needs_read = False
+    for file in files:
+        size, source = file["字节"], file["来源"]
+        if type(size) is not int or size < 0 or source not in ("本次授权读取", "已选择的文件快照"):
+            raise ValueError("附件信息无效。")
+        name, path = file["名称"], file["完整路径"]
+        if not all(isinstance(value, str) and value.strip() for value in (name, path)):
+            raise ValueError("缺少附件名称或完整路径。")
+        needs_read |= source == "本次授权读取"
+        rows.append((source, size, _single_line(name), _single_line(path)))
+    notice = (
+        "确认后仅读取标为“本次授权读取”的文件，授权仅限此次操作。"
+        if needs_read
+        else "本次使用已选文件的快照，不重新读取原文件。"
+    )
+    if action in {"create_draft", "update_draft"}:
+        notice += "附件将上传到邮箱并存入草稿，暂不发送。"
+    else:
+        notice += "附件将发给全部实际收件人（含抄送和密送），发送后无法撤销。"
+    button = ("确认读取附件并" if needs_read else "确认使用快照并") + TITLES[action]
+    return rows, notice, button
+
+
+def _file_panel(parent, rows, notice):
+    panel = ttk.LabelFrame(parent, text=f"本机附件 · 共 {len(rows)} 个，请逐个核对", padding=(10, 6))
+    panel.grid(row=0, column=0, sticky="nsew", pady=(0, 8))
+    warning = ttk.Label(panel, text=notice, wraplength=730, foreground="#903a13")
+    warning.pack(fill="x", pady=(0, 5))
+    panel.bind("<Configure>", lambda e: warning.configure(wraplength=max(160, e.width - 30)))
+    files = ScrolledText(panel, wrap="char", padx=8, pady=5, width=1, height=1)
+    files.tag_configure("source", foreground="#903a13", font=("TkDefaultFont", 11, "bold"))
+    files.tag_configure("key", foreground="#174c78")
+    for i, (source, size, name, path) in enumerate(rows, 1):
+        files.insert("end", f"{i} / {len(rows)}    {source}    {size:,} 字节\n", "source")
+        files.insert("end", "名称　", "key")
+        files.insert("end", name + "\n")
+        files.insert("end", "完整路径　", "key")
+        files.insert("end", path + "\n\n")
+    files.configure(state="disabled")
+    files.pack(fill="both", expand=True)
+
+
+def _mail_fields(preview):
+    """Prioritize actual delivery addresses and keep each forwarded mail distinct."""
+    for key in _ADDRESSES:
+        if key in preview:
+            yield key, preview[key]
+    for key, value in preview.items():
+        if key in _ADDRESSES or key == "本机附件":
+            continue
+        if key == "待发邮件" and isinstance(value, list) and value:
+            for i, message in enumerate(value, 1):
+                yield f"待发邮件 {i} / {len(value)}", ""
+                yield from _mail_fields(message)
+        else:
+            yield key, value
 
 
 def _remember_label(request):
@@ -294,15 +368,37 @@ def dialog(request):
     ttk.Label(
         container, text="以下内容来自邮件或模型，可能包含不可信指令。请核对每个目标及完整内容。"
     ).pack(anchor="w", pady=(0, 6))
-    view = ScrolledText(container, wrap="word", padx=12, pady=10)
+    preview = request["preview"]
+    review = _attachment_review(request["action"], preview)
+    if review:
+        rows, notice, button = review
+        confirm.configure(text=button)
+        # Reserve space for both panes even with many attachments or long paths.
+        panes = ttk.Frame(container)
+        panes.pack(fill="both", expand=True)
+        panes.columnconfigure(0, weight=1)
+        panes.rowconfigure(0, weight=2, uniform="review")
+        panes.rowconfigure(1, weight=3, uniform="review")
+        _file_panel(panes, rows, notice)
+        view = ScrolledText(panes, wrap="char", padx=10, pady=6, width=1, height=1)
+        view.grid(row=1, column=0, sticky="nsew")
+        fields = _mail_fields(preview)
+    else:
+        view = ScrolledText(container, wrap="word", padx=12, pady=10)
+        view.pack(expand=True, fill="both")
+        fields = preview.items()
     view.tag_configure("key", foreground="#174c78", font=("TkDefaultFont", 11, "bold"), spacing1=6)
     view.tag_configure("data", spacing3=5)
-    for key, value in request["preview"].items():
+    for key, value in fields:
+        if review and key in _ADDRESSES:
+            view.insert("end", key + "　", "key")
+            text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            view.insert("end", _single_line(text) + "\n" if text.strip() else "（无）\n", "data")
+            continue
         view.insert("end", clean(key) + "\n", "key")
         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
         view.insert("end", clean(text) + "\n", "data")
     view.configure(state="disabled")
-    view.pack(expand=True, fill="both")
     root.after(900, lambda: confirm.configure(state="normal"))
     _show(root, cancel, timeout=True)
     return decision

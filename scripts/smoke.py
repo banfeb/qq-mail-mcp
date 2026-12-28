@@ -37,6 +37,16 @@ async def check(cfg):
             assert all("offset" in schemas[name] for name in ("read_email", "read_draft"))
             assert "require_confirmation" in schemas["trash_emails"]
             assert not any("remember_days" in schema for schema in schemas.values())
+            for tool in tools:
+                if tool.name in {
+                    "send_email",
+                    "send_draft",
+                    "forward_emails",
+                    "create_draft",
+                    "update_draft",
+                }:
+                    assert "attachments" in schemas[tool.name]
+                    assert "local_path" in tool.inputSchema["$defs"]["PathFile"]["properties"]
             invalid = await session.call_tool("read_email", {})
             assert invalid.isError and invalid.structuredContent["error"]["code"] == "invalid_input"
             print(

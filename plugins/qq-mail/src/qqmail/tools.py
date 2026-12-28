@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pydantic import ValidationError
 
 from . import consent, files, inputs, organize, outbox
+from .attachment_plan import mail_part
 from .context import Context
 from .contracts import MailError
 from .mime import parse_message
@@ -28,7 +29,11 @@ _TARGETS = (
     "仅在用户明确要求时指定 message_ids 或 filters，限 100 封。preview_only 只预览。"
     "本机长期授权匹配时可直接执行，否则弹窗。require_confirmation=true 强制逐次确认。"
 )
-_SEND = "真实外发，先在本机窗口核对最终内容并确认。SMTP 受理不保证送达，未知结果禁止自动重试。"
+_FILES = "用户指定的文件路径已知时直接传 attachments[].local_path，无须选文件。"
+_SEND = (
+    _FILES
+    + "真实外发，最终在本机一次确认收件人、正文和附件。SMTP 受理不保证送达，未知结果禁止自动重试。"
+)
 _SEARCH_FIELDS = ("message_ids", "messages", "next_page_token", "coverage", "warnings", "partial")
 _READ_FIELDS = ("messages", "errors", "partial", "warnings")
 _THREAD_FIELDS = ("threads", "coverage", "errors", "partial", "warnings")
@@ -106,7 +111,7 @@ SPECS = [
     Spec(
         "select_attachments",
         inputs.Input,
-        "打开本机文件选择器。只在用户要附加本地文件时使用，返回临时 file_id。",
+        "仅在用户希望手选或尚未确定文件时打开本机文件选择器，返回临时 file_id。" + _FILES,
         "local",
         ("files", "expires_in_seconds"),
     ),
@@ -162,21 +167,23 @@ SPECS = [
     Spec(
         "create_draft",
         inputs.Compose,
-        "预览并保存未发送草稿。传 reply_message_id 可回复原信并自动引用上下文。",
+        "预览并保存未发送草稿。传 reply_message_id 可回复原信并自动引用上下文。" + _FILES,
         "additive",
         ("draft_id", "status", "partial"),
     ),
     Spec(
         "update_draft",
         inputs.PatchDraft,
-        "在本机确认后更新草稿，省略字段保留，正文整体替换。切换回复对象时核对收件人、密送、旧内容及附件。返回新 ID，旧版无法安全移动时报告。",
+        "在本机确认后更新草稿，省略字段保留，正文整体替换。切换回复对象时核对收件人、密送、旧内容及附件。返回新 ID，旧版无法安全移动时报告。"
+        + _FILES,
         "edit",
         ("draft_id", "status", "old_draft", "partial"),
     ),
     Spec(
         "send_draft",
         inputs.SendDraft,
-        "核对已保存的指定草稿并发送。全部接受后尝试移走已发草稿。" + _SEND,
+        "发送指定草稿，可直接临时追加附件，保留原附件，无需先更新草稿。全部接受后尝试移走已发草稿。"
+        + _SEND,
         "send",
         (*_SEND_FIELDS, "draft"),
     ),
@@ -284,12 +291,12 @@ def dispatch(ctx: Context, name: str, arg: inputs.Input) -> dict:
             ctx.store, ids, max_messages=arg.max_messages, max_chars=arg.max_chars
         )
     if isinstance(arg, inputs.ReadPart):
-        return files.view(outbox.attachment(ctx, arg), arg.offset, arg.limit, arg.encoding)
+        return files.view(mail_part(ctx, arg), arg.offset, arg.limit, arg.encoding)
     if name == "select_attachments":
         ctx.require_write()
         return {"files": ctx.files.add(ctx.ui.choose()), "expires_in_seconds": files.LIFETIME}
     if isinstance(arg, inputs.Part):
-        data = outbox.attachment(ctx, arg)
+        data = mail_part(ctx, arg)
         filename = files.safe_download_name(data.name)
         ctx.approve(name, {"附件": files.metadata(data), "保存位置": str(ctx.downloads / filename)})
         path = files.download(ctx.downloads, filename, data.data)

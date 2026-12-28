@@ -31,7 +31,7 @@ from ._mime_read import (
 )
 from .contracts import Attachment, MailError
 
-__all__ = ["compose", "get_attachment", "parse_message", "prepare_send"]
+__all__ = ["append_approved_files", "compose", "get_attachment", "parse_message", "prepare_send"]
 
 _UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069\ud800-\udfff]")
 _LOCAL = re.compile(r"[A-Za-z0-9!#$%&'*+/=?^_\x60{}|~.-]+")
@@ -446,13 +446,36 @@ def compose(
         raise MailError("invalid_mime", "无法安全生成邮件，请检查邮件头、正文和附件。") from None
 
 
-def prepare_send(raw: bytes, *, sender: str) -> tuple[bytes, list[str]]:
+def append_approved_files(raw: bytes, attachments: list[Attachment]) -> bytes:
+    """Append exact bytes to a previously prepared message, preserving its envelope and body."""
+    if not attachments:
+        return raw
+    try:
+        message = load(raw)
+        existing = sum(len(item.data()) for item in Parts(message).files)
+        if existing + sum(len(item.data) for item in attachments) > 20 * 1024 * 1024:
+            raise MailError("attachment_too_large", "附件总量超过 20 MiB。")
+        for item in attachments:
+            _add_file(message, item)
+        result = message.as_bytes(policy=WIRE)
+        if len(result) > MAX_BYTES:
+            raise MailError("message_too_large", "编码后的整封邮件超过 32 MiB。")
+        return result
+    except MailError:
+        raise
+    except MIME_ERRORS:
+        raise MailError("invalid_mime", "无法安全添加附件，未提交邮件。") from None
+
+
+def prepare_send(
+    raw: bytes, *, sender: str, attachments: list[Attachment] | None = None
+) -> tuple[bytes, list[str]]:
     """Extract the SMTP envelope including blind recipients, strip blind headers."""
     try:
         return _build(
             sender=sender,
             fields={},
-            attachments=[],
+            attachments=attachments or [],
             parent=None,
             forward=None,
             existing=raw,
